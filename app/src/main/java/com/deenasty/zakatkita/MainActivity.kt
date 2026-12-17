@@ -1,1 +1,946 @@
+package com.deenasty.zakatkita
 
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.MobileAds
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import java.text.SimpleDateFormat
+import java.util.*
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.roundToLong
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var store: ZakatStore
+    private lateinit var contentContainer: LinearLayout
+    private lateinit var adContainer: FrameLayout
+    private lateinit var tvRamadanBadge: TextView
+    private var adView: AdView? = null
+
+    private var activeTab = R.id.nav_hitung
+    private var calcSubTab = "fitrah" // fitrah | fidyah | penghasilan | maal
+    private var recordFilter = "semua" // semua | rencana | lunas
+
+    // State kalkulator sementara (di-persist saat simpan/ubah pengaturan)
+    private var fitrahJiwa = 1
+    private var fitrahMode = "uang" // uang | hargaBeras | beras
+    private var fidyahDays = 5
+    private var incMonthly = true
+    private var incUseBaznas = true
+    private var incMain = 10_000_000L
+    private var incBonus = 0L
+    private var incDebt = 0L
+    private var maalSavings = 50_000_000L
+    private var maalGoldGrams = 50.0
+    private var maalReceivables = 0L
+    private var maalDebt = 0L
+    private var maalHaulDone = true
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scheduleHaulWork(store.loadHaul())
+            toast("Pengingat haul diaktifkan")
+        } else {
+            toast("Izin notifikasi ditolak; pengingat tetap dicatat di aplikasi")
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        store = ZakatStore(this)
+        contentContainer = findViewById(R.id.contentContainer)
+        adContainer = findViewById(R.id.adContainer)
+        tvRamadanBadge = findViewById(R.id.tvRamadanBadge)
+
+        // Aman dari poni/notch & gesture bar Android terbaru (edge-to-edge)
+        val root = findViewById<View>(R.id.rootContainer)
+        val header = findViewById<View>(R.id.headerBar)
+        val bottomNav = findViewById<BottomNavigationView>(R.id.bottomNav)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            header.setPadding(dp(16), bars.top + dp(12), dp(16), dp(12))
+            bottomNav.setPadding(0, 0, 0, bars.bottom)
+            insets
+        }
+
+        updateRamadanBadge()
+        setupAdMobBanner()
+
+        bottomNav.setOnItemSelectedListener { item ->
+            activeTab = item.itemId
+            renderCurrentTab()
+            findViewById<ScrollView>(R.id.mainScroll).scrollTo(0, 0)
+            true
+        }
+
+        renderCurrentTab()
+    }
+
+    private fun setupAdMobBanner() {
+        MobileAds.initialize(this) {}
+        val banner = AdView(this)
+        banner.adUnitId = getString(R.string.admob_banner_id)
+        val dm = resources.displayMetrics
+        val adWidthDp = (dm.widthPixels / dm.density).toInt().coerceAtLeast(320)
+        banner.setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp))
+        adContainer.removeAllViews()
+        adContainer.addView(banner)
+        banner.loadAd(AdRequest.Builder().build())
+        adView = banner
+    }
+
+    override fun onDestroy() {
+        adView?.destroy()
+        super.onDestroy()
+    }
+
+    private fun updateRamadanBadge() {
+        val days = daysUntilIso("2027-02-08")
+        tvRamadanBadge.text = when {
+            days > 0 -> "$days hari ke Ramadan"
+            days >= -30 -> "Ramadan 1448 H"
+            else -> "1448 H / 2027"
+        }
+    }
+
+    private fun renderCurrentTab() {
+        contentContainer.removeAllViews()
+        when (activeTab) {
+            R.id.nav_hitung -> renderHitung()
+            R.id.nav_keluarga -> renderKeluarga()
+            R.id.nav_catatan -> renderCatatan()
+            R.id.nav_panduan -> renderPanduan()
+        }
+    }
+
+    // ==================== TAB 1: HITUNG ====================
+    private fun renderHitung() {
+        val settings = store.loadSettings()
+
+        // 4 Sub-Tab sejajar rapi
+        val tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = matchWrap(bottom = dp(12))
+        }
+        val items = listOf(
+            "fitrah" to "Fitrah",
+            "fidyah" to "Fidyah",
+            "penghasilan" to "Gaji",
+            "maal" to "Maal"
+        )
+        items.forEachIndexed { idx, (id, label) ->
+            val selected = calcSubTab == id
+            val btn = Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 12f
+                minHeight = dp(40)
+                setTextColor(color(if (selected) R.color.white else R.color.slate_600))
+                setBackgroundColor(color(if (selected) R.color.emerald_700 else R.color.white))
+                layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    marginEnd = if (idx < items.lastIndex) dp(6) else 0
+                }
+                setOnClickListener {
+                    calcSubTab = id
+                    renderCurrentTab()
+                }
+            }
+            tabsRow.addView(btn)
+        }
+        contentContainer.addView(tabsRow)
+
+        val card = makeCard()
+        when (calcSubTab) {
+            "fitrah" -> buildFitrahCard(card, settings)
+            "fidyah" -> buildFidyahCard(card, settings)
+            "penghasilan" -> buildIncomeCard(card, settings)
+            else -> buildMaalCard(card, settings)
+        }
+        contentContainer.addView(card)
+    }
+
+    private fun buildFitrahCard(card: LinearLayout, s: ZakatSettings) {
+        card.addView(titleText("Zakat Fitrah"))
+        card.addView(mutedText("Takaran 2,5 kg atau 3,5 liter beras per jiwa.", bottom = dp(10)))
+
+        card.addView(fieldLabel("Jumlah Jiwa"))
+        val etJiwa = numberEdit(fitrahJiwa.toString())
+        card.addView(etJiwa)
+
+        card.addView(fieldLabel("Cara Pembayaran", top = dp(10)))
+        val rg = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val modes = listOf("uang" to "Preset Uang", "hargaBeras" to "Harga Beras", "beras" to "Beras")
+        modes.forEach { (id, lbl) ->
+            val rb = RadioButton(this).apply {
+                text = lbl
+                textSize = 12f
+                isChecked = fitrahMode == id
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
+                    fitrahMode = id
+                    renderCurrentTab()
+                }
+            }
+            rg.addView(rb)
+        }
+        card.addView(rg)
+
+        val berasKg = fitrahJiwa * 2.5
+        val uangPerJiwa = if (fitrahMode == "hargaBeras") (2.5 * s.berasKgPrice).roundToLong() else s.fitrahUang
+        val totalRp = if (fitrahMode == "beras") 0L else fitrahJiwa * uangPerJiwa
+        val explain = when (fitrahMode) {
+            "beras" -> "$fitrahJiwa jiwa x 2,5 kg = ${Formatters.kg(berasKg)}. Estimasi bila dirupiahkan (${Formatters.rp(s.berasKgPrice)}/kg): ${Formatters.rp((berasKg * s.berasKgPrice).roundToLong())}."
+            "hargaBeras" -> "${Formatters.rp(s.berasKgPrice)}/kg x 2,5 kg = ${Formatters.rp(uangPerJiwa)}/jiwa. Dikali $fitrahJiwa jiwa = ${Formatters.rp(totalRp)}."
+            else -> "$fitrahJiwa jiwa x ${Formatters.rp(s.fitrahUang)}/jiwa (acuan BAZNAS RI 2026: Rp50.000/jiwa) = ${Formatters.rp(totalRp)}."
+        }
+
+        card.addView(resultBox(
+            label = "Total Zakat Fitrah",
+            status = "Siap Dibayar",
+            bigValue = if (fitrahMode == "beras") Formatters.kg(berasKg) else Formatters.rp(totalRp),
+            subValue = if (fitrahMode == "beras") "Setara ${fitrahJiwa * 3.5} liter beras" else "Setara ${Formatters.kg(berasKg)} (${Formatters.rp(uangPerJiwa)}/jiwa)",
+            positive = true
+        ))
+        card.addView(explainBox(explain))
+
+        card.addView(actionButtons(
+            onSave = {
+                fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
+                val rBeras = fitrahJiwa * 2.5
+                val rTotal = if (fitrahMode == "beras") 0L else fitrahJiwa * uangPerJiwa
+                addRecord(
+                    "Fitrah",
+                    "Zakat Fitrah ($fitrahJiwa jiwa)",
+                    if (fitrahMode == "beras") "${Formatters.kg(rBeras)} beras" else "${Formatters.rp(rTotal)} (tunai)",
+                    rTotal,
+                    if (fitrahMode == "beras") rBeras else 0.0
+                )
+            },
+            onShare = {
+                val txt = "*Zakat Fitrah ($fitrahJiwa jiwa)*
+Total: ${if (fitrahMode == "beras") Formatters.kg(berasKg) else Formatters.rp(totalRp)}
+$explain
+
+_Dihitung via ZakatKita_"
+                shareOrCopy(txt)
+            }
+        ))
+
+        etJiwa.setOnEditorActionListener { _, _, _ ->
+            fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
+            renderCurrentTab()
+            true
+        }
+        val btnHitung = Button(this).apply {
+            text = "Perbarui Hitungan"
+            isAllCaps = false
+            layoutParams = matchWrap(top = dp(8))
+            setOnClickListener {
+                fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
+                renderCurrentTab()
+            }
+        }
+        card.addView(btnHitung)
+    }
+
+    private fun buildFidyahCard(card: LinearLayout, s: ZakatSettings) {
+        card.addView(titleText("Fidyah Puasa"))
+        card.addView(mutedText("Untuk uzur syar'i (lansia renta, sakit menahun, atau rekomendasi medis).", bottom = dp(10)))
+
+        card.addView(fieldLabel("Jumlah Hari Tidak Puasa"))
+        val etDays = numberEdit(fidyahDays.toString())
+        card.addView(etDays)
+
+        val totalRp = fidyahDays * s.fidyahHari
+        val explain = "$fidyahDays hari x ${Formatters.rp(s.fidyahHari)}/hari (acuan SK BAZNAS No. 14/2026: Rp65.000/hari, bisa diubah di tab Panduan) = ${Formatters.rp(totalRp)}."
+
+        card.addView(resultBox("Total Fidyah", "$fidyahDays hari", Formatters.rp(totalRp), "Setara memberi makan $fidyahDays orang miskin", true))
+        card.addView(explainBox(explain))
+        card.addView(actionButtons(
+            onSave = {
+                fidyahDays = max(0, etDays.text.toString().toIntOrNull() ?: 0)
+                addRecord("Fidyah", "Fidyah ($fidyahDays hari)", "$fidyahDays hr x ${Formatters.rp(s.fidyahHari)} = ${Formatters.rp(fidyahDays * s.fidyahHari)}", fidyahDays * s.fidyahHari, 0.0)
+            },
+            onShare = { shareOrCopy("*Fidyah Puasa ($fidyahDays hari)*
+Total: ${Formatters.rp(totalRp)}
+$explain
+
+_Dihitung via ZakatKita_") }
+        ))
+        card.addView(Button(this).apply {
+            text = "Perbarui Hitungan"
+            isAllCaps = false
+            layoutParams = matchWrap(top = dp(8))
+            setOnClickListener {
+                fidyahDays = max(0, etDays.text.toString().toIntOrNull() ?: 0)
+                renderCurrentTab()
+            }
+        })
+    }
+
+    private fun buildIncomeCard(card: LinearLayout, s: ZakatSettings) {
+        card.addView(titleText("Zakat Penghasilan"))
+        card.addView(mutedText("Kadar 2,5% jika penghasilan bersih mencapai nisab (85g emas).", bottom = dp(10)))
+
+        val cbMonthly = CheckBox(this).apply {
+            text = "Mode Bulanan (hilangkan centang untuk Tahunan)"
+            isChecked = incMonthly
+            textSize = 12f
+        }
+        val cbPreset = CheckBox(this).apply {
+            text = "Gunakan Nisab BAZNAS 2026"
+            isChecked = incUseBaznas
+            textSize = 12f
+        }
+        card.addView(cbMonthly)
+        card.addView(cbPreset)
+
+        card.addView(fieldLabel("Penghasilan Utama (Rp)", top = dp(6)))
+        val etMain = numberEdit(incMain.toString())
+        card.addView(etMain)
+
+        card.addView(fieldLabel("Bonus / Tambahan (Rp)", top = dp(8)))
+        val etBonus = numberEdit(incBonus.toString())
+        card.addView(etBonus)
+
+        card.addView(fieldLabel("Pengurang / Cicilan Wajib (Opsional)", top = dp(8)))
+        val etDebt = numberEdit(incDebt.toString())
+        card.addView(etDebt)
+
+        val (wajib, zakat, nisab) = Formatters.incomeResult(incMain, incBonus, incDebt, incMonthly, incUseBaznas, s.goldPriceGram)
+        val net = max(0L, incMain + incBonus - incDebt)
+        val explain = if (wajib) {
+            "Penghasilan bersih ${Formatters.rp(net)} >= nisab ${Formatters.rp(nisab)}. Wajib zakat: 2,5% x ${Formatters.rp(net)} = ${Formatters.rp(zakat)}."
+        } else {
+            "Penghasilan bersih ${Formatters.rp(net)} belum mencapai nisab ${Formatters.rp(nisab)}. Kurang ${Formatters.rp(nisab - net)} lagi."
+        }
+
+        card.addView(resultBox(
+            label = if (incMonthly) "Zakat Penghasilan / Bulan" else "Zakat Penghasilan / Tahun",
+            status = if (wajib) "Wajib Zakat" else "Belum Wajib",
+            bigValue = Formatters.rp(zakat),
+            subValue = "Bersih: ${Formatters.rp(net)} · Nisab: ${Formatters.rp(nisab)}",
+            positive = wajib
+        ))
+        card.addView(explainBox(explain))
+        card.addView(actionButtons(
+            onSave = {
+                readIncomeFields(etMain, etBonus, etDebt, cbMonthly, cbPreset)
+                val (w, z, _) = Formatters.incomeResult(incMain, incBonus, incDebt, incMonthly, incUseBaznas, s.goldPriceGram)
+                addRecord("Penghasilan", "Zakat Penghasilan", if (w) "${Formatters.rp(z)} (wajib)" else "Belum wajib nisab", z, 0.0)
+            },
+            onShare = { shareOrCopy("*Zakat Penghasilan*
+Total: ${Formatters.rp(zakat)}
+$explain
+
+_Dihitung via ZakatKita_") }
+        ))
+        card.addView(Button(this).apply {
+            text = "Hitung Ulang"
+            isAllCaps = false
+            layoutParams = matchWrap(top = dp(8))
+            setOnClickListener {
+                readIncomeFields(etMain, etBonus, etDebt, cbMonthly, cbPreset)
+                renderCurrentTab()
+            }
+        })
+    }
+
+    private fun readIncomeFields(m: EditText, b: EditText, d: EditText, cbM: CheckBox, cbP: CheckBox) {
+        incMain = max(0L, m.text.toString().toLongOrNull() ?: 0L)
+        incBonus = max(0L, b.text.toString().toLongOrNull() ?: 0L)
+        incDebt = max(0L, d.text.toString().toLongOrNull() ?: 0L)
+        incMonthly = cbM.isChecked
+        incUseBaznas = cbP.isChecked
+    }
+
+    private fun buildMaalCard(card: LinearLayout, s: ZakatSettings) {
+        card.addView(titleText("Zakat Maal & Emas"))
+        card.addView(mutedText("Wajib 2,5% jika harta bersih >= nisab 85g emas dan sudah haul 1 tahun.", bottom = dp(10)))
+
+        card.addView(fieldLabel("Tabungan / Deposito / Kas (Rp)"))
+        val etSav = numberEdit(maalSavings.toString())
+        card.addView(etSav)
+
+        card.addView(fieldLabel("Emas Dimiliki (gram)", top = dp(8)))
+        val etGold = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(maalGoldGrams.toString())
+            textSize = 14f
+        }
+        card.addView(etGold)
+
+        card.addView(fieldLabel("Piutang Tertagih (Rp)", top = dp(8)))
+        val etRec = numberEdit(maalReceivables.toString())
+        card.addView(etRec)
+
+        card.addView(fieldLabel("Hutang Jatuh Tempo (Rp)", top = dp(8)))
+        val etDebt = numberEdit(maalDebt.toString())
+        card.addView(etDebt)
+
+        val cbHaul = CheckBox(this).apply {
+            text = "Harta sudah disimpan selama 1 tahun (haul)"
+            isChecked = maalHaulDone
+            textSize = 12f
+        }
+        card.addView(cbHaul)
+
+        val goldVal = (maalGoldGrams * s.goldPriceGram).roundToLong()
+        val netWealth = max(0L, maalSavings + goldVal + maalReceivables - maalDebt)
+        val nisab = Formatters.goldNisab(s.goldPriceGram)
+        val meetsNisab = netWealth >= nisab
+        val wajib = meetsNisab && maalHaulDone
+        val zakat = if (wajib) (netWealth * 0.025).roundToLong() else 0L
+        val explain = "Harta bersih ${Formatters.rp(netWealth)} (termasuk emas ${Formatters.rp(goldVal)}). Nisab 85g emas = ${Formatters.rp(nisab)}. " +
+            when {
+                !meetsNisab -> "Belum mencapai nisab (kurang ${Formatters.rp(nisab - netWealth)})."
+                !maalHaulDone -> "Sudah nisab, namun menunggu genap haul 1 tahun."
+                else -> "Wajib zakat 2,5% x ${Formatters.rp(netWealth)} = ${Formatters.rp(zakat)}."
+            }
+
+        card.addView(resultBox(
+            label = "Zakat Maal (2,5%)",
+            status = when {
+                wajib -> "Wajib Zakat"
+                meetsNisab -> "Menunggu Haul"
+                else -> "Belum Nisab"
+            },
+            bigValue = Formatters.rp(zakat),
+            subValue = "Harta bersih: ${Formatters.rp(netWealth)} · Nisab: ${Formatters.rp(nisab)}",
+            positive = wajib
+        ))
+        card.addView(explainBox(explain))
+        card.addView(actionButtons(
+            onSave = {
+                maalSavings = max(0L, etSav.text.toString().toLongOrNull() ?: 0L)
+                maalGoldGrams = max(0.0, etGold.text.toString().toDoubleOrNull() ?: 0.0)
+                maalReceivables = max(0L, etRec.text.toString().toLongOrNull() ?: 0L)
+                maalDebt = max(0L, etDebt.text.toString().toLongOrNull() ?: 0L)
+                maalHaulDone = cbHaul.isChecked
+                addRecord("Maal", "Zakat Maal & Emas", if (wajib) "${Formatters.rp(zakat)} (wajib)" else "Belum wajib / menunggu haul", zakat, 0.0)
+            },
+            onShare = { shareOrCopy("*Zakat Maal & Emas*
+Total: ${Formatters.rp(zakat)}
+$explain
+
+_Dihitung via ZakatKita_") }
+        ))
+        card.addView(Button(this).apply {
+            text = "Hitung Ulang"
+            isAllCaps = false
+            layoutParams = matchWrap(top = dp(8))
+            setOnClickListener {
+                maalSavings = max(0L, etSav.text.toString().toLongOrNull() ?: 0L)
+                maalGoldGrams = max(0.0, etGold.text.toString().toDoubleOrNull() ?: 0.0)
+                maalReceivables = max(0L, etRec.text.toString().toLongOrNull() ?: 0L)
+                maalDebt = max(0L, etDebt.text.toString().toLongOrNull() ?: 0L)
+                maalHaulDone = cbHaul.isChecked
+                renderCurrentTab()
+            }
+        })
+    }
+
+    // ==================== TAB 2: KELUARGA ====================
+    private fun renderKeluarga() {
+        val s = store.loadSettings()
+        val list = store.loadFamily()
+        val card = makeCard()
+        card.addView(titleText("Mode Keluarga"))
+        card.addView(mutedText("Hitung fitrah & fidyah tiap anggota keluarga, lalu salin ringkasannya ke WhatsApp.", bottom = dp(10)))
+
+        var totalBerasKg = 0.0
+        var totalFitrahRp = 0L
+        var totalFidyahRp = 0L
+        val waLines = StringBuilder()
+        waLines.append("*Ringkasan Zakat Keluarga — ZakatKita*
+Jumlah anggota: ${list.size} orang
+
+")
+
+        list.forEachIndexed { idx, m ->
+            val fRp = m.fidyahDays * s.fidyahHari
+            totalFidyahRp += fRp
+            val fitrahText = if (m.fitrahWithRice) {
+                totalBerasKg += 2.5
+                "Beras 2,5 kg"
+            } else {
+                totalFitrahRp += s.fitrahUang
+                "Uang ${Formatters.rp(s.fitrahUang)}"
+            }
+            waLines.append("${idx + 1}. ${m.name}: $fitrahText")
+            if (m.fidyahDays > 0) waLines.append(" + Fidyah ${m.fidyahDays} hr (${Formatters.rp(fRp)})")
+            waLines.append("
+")
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_info_amber)
+                layoutParams = matchWrap(bottom = dp(8))
+            }
+            val info = TextView(this).apply {
+                text = "${m.name}
+$fitrahText" + if (m.fidyahDays > 0) " · Fidyah ${m.fidyahDays} hr" else ""
+                textSize = 12f
+                setTextColor(color(R.color.slate_900))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val btnToggle = Button(this).apply {
+                text = if (m.fitrahWithRice) "Beras" else "Uang"
+                isAllCaps = false
+                textSize = 11f
+                setOnClickListener {
+                    m.fitrahWithRice = !m.fitrahWithRice
+                    store.saveFamily(list)
+                    renderCurrentTab()
+                }
+            }
+            val btnDel = Button(this).apply {
+                text = "Hapus"
+                isAllCaps = false
+                textSize = 11f
+                setTextColor(color(R.color.rose_600))
+                setOnClickListener {
+                    list.removeAt(idx)
+                    store.saveFamily(list)
+                    renderCurrentTab()
+                }
+            }
+            row.addView(info)
+            row.addView(btnToggle)
+            row.addView(btnDel)
+            card.addView(row)
+        }
+
+        val btnAdd = Button(this).apply {
+            text = "+ Tambah Anggota Keluarga"
+            isAllCaps = false
+            layoutParams = matchWrap(bottom = dp(10))
+            setOnClickListener { showAddFamilyDialog(list) }
+        }
+        card.addView(btnAdd)
+
+        val grandTotal = totalFitrahRp + totalFidyahRp
+        waLines.append("
+*Total Tunai: ${Formatters.rp(grandTotal)}*
+")
+        if (totalBerasKg > 0) waLines.append("*Total Beras: ${Formatters.kg(totalBerasKg)}*
+")
+        waLines.append("
+_Dihitung via ZakatKita (estimasi edukatif)_")
+
+        card.addView(resultBox(
+            label = "Total Tunai Keluarga (${list.size} jiwa)",
+            status = if (totalBerasKg > 0) "+ ${Formatters.kg(totalBerasKg)} beras" else "Siap Dibayar",
+            bigValue = Formatters.rp(grandTotal),
+            subValue = "Uang Fitrah: ${Formatters.rp(totalFitrahRp)} · Fidyah: ${Formatters.rp(totalFidyahRp)}",
+            positive = true
+        ))
+        card.addView(actionButtons(
+            onSave = {
+                addRecord(
+                    "Keluarga",
+                    "Zakat Keluarga (${list.size} jiwa)",
+                    "${Formatters.rp(grandTotal)}" + if (totalBerasKg > 0) " + ${Formatters.kg(totalBerasKg)} beras" else "",
+                    grandTotal,
+                    totalBerasKg
+                )
+            },
+            onShare = { shareOrCopy(waLines.toString()) }
+        ))
+        contentContainer.addView(card)
+    }
+
+    private fun showAddFamilyDialog(list: MutableList<FamilyMember>) {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val etName = EditText(this).apply { hint = "Nama (mis: Anak 1)" }
+        val etFidyah = numberEdit("0").apply { hint = "Hari fidyah (0 jika tidak ada)" }
+        val cbRice = CheckBox(this).apply { text = "Bayar Zakat Fitrah pakai beras (2,5 kg)" }
+        layout.addView(etName)
+        layout.addView(etFidyah)
+        layout.addView(cbRice)
+
+        AlertDialog.Builder(this)
+            .setTitle("Tambah Anggota")
+            .setView(layout)
+            .setPositiveButton("Simpan") { _, _ ->
+                val name = etName.text.toString().trim().ifEmpty { "Anggota ${list.size + 1}" }
+                val days = max(0, etFidyah.text.toString().toIntOrNull() ?: 0)
+                list.add(FamilyMember("fam-${System.currentTimeMillis()}", name, cbRice.isChecked, days))
+                store.saveFamily(list)
+                renderCurrentTab()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    // ==================== TAB 3: CATATAN & PENGINGAT HAUL ====================
+    private fun renderCatatan() {
+        val haul = store.loadHaul()
+        val haulDays = daysUntilIso(haul.dateIso)
+
+        val haulCard = makeCard()
+        haulCard.addView(titleText("Pengingat Haul Tahunan"))
+        haulCard.addView(mutedText("Catat tanggal jatuh tempo zakat tahunan Anda agar tidak terlewat.", bottom = dp(8)))
+
+        val etDate = EditText(this).apply {
+            setText(haul.dateIso)
+            hint = "YYYY-MM-DD (mis: 2027-02-01)"
+            textSize = 13f
+        }
+        val etNote = EditText(this).apply {
+            setText(haul.note)
+            hint = "Catatan pengingat"
+            textSize = 13f
+        }
+        haulCard.addView(fieldLabel("Tanggal Jatuh Tempo (YYYY-MM-DD)"))
+        haulCard.addView(etDate)
+        haulCard.addView(fieldLabel("Catatan", top = dp(6)))
+        haulCard.addView(etNote)
+        haulCard.addView(mutedText("Sisa waktu: ${if (haulDays >= 0) "$haulDays hari lagi" else "lewat ${-haulDays} hari"}", top = dp(4)))
+
+        haulCard.addView(Button(this).apply {
+            text = "Simpan & Aktifkan Pengingat"
+            isAllCaps = false
+            layoutParams = matchWrap(top = dp(8))
+            setOnClickListener {
+                val updated = HaulConfig(
+                    dateIso = etDate.text.toString().trim().ifEmpty { "2027-02-01" },
+                    note = etNote.text.toString().trim().ifEmpty { "Cek kembali zakat tahunan Anda." },
+                    remindDaysBefore = 7
+                )
+                store.saveHaul(updated)
+                requestNotificationAndSchedule(updated)
+                renderCurrentTab()
+            }
+        })
+        contentContainer.addView(haulCard)
+
+        val records = store.loadRecords()
+        val totalRencana = records.filter { !it.paid }.sumOf { it.amountRp }
+        val totalLunas = records.filter { it.paid }.sumOf { it.amountRp }
+
+        val sumCard = makeCard(top = dp(12))
+        sumCard.addView(titleText("Riwayat & Status Bayar"))
+        sumCard.addView(mutedText("Rencana: ${Formatters.rp(totalRencana)}  ·  Disalurkan: ${Formatters.rp(totalLunas)}", bottom = dp(8)))
+
+        if (records.isEmpty()) {
+            sumCard.addView(mutedText("Belum ada catatan tersimpan. Tekan tombol Simpan di tab Hitung atau Keluarga."))
+        } else {
+            records.forEachIndexed { idx, r ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+                    layoutParams = matchWrap(bottom = dp(8))
+                }
+                val tv = TextView(this).apply {
+                    text = "${r.title} (${r.type})
+${r.summary}
+Status: ${if (r.paid) "Sudah Disalurkan" else "Rencana"} · ${r.date}"
+                    textSize = 12f
+                    setTextColor(color(R.color.slate_800))
+                }
+                val btns = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = matchWrap(top = dp(6))
+                }
+                val bToggle = Button(this).apply {
+                    text = if (r.paid) "Ke Rencana" else "Sudah Bayar"
+                    isAllCaps = false
+                    textSize = 11f
+                    setOnClickListener {
+                        r.paid = !r.paid
+                        store.saveRecords(records)
+                        renderCurrentTab()
+                    }
+                }
+                val bDel = Button(this).apply {
+                    text = "Hapus"
+                    isAllCaps = false
+                    textSize = 11f
+                    setTextColor(color(R.color.rose_600))
+                    setOnClickListener {
+                        records.removeAt(idx)
+                        store.saveRecords(records)
+                        renderCurrentTab()
+                    }
+                }
+                btns.addView(bToggle)
+                btns.addView(bDel)
+                row.addView(tv)
+                row.addView(btns)
+                sumCard.addView(row)
+            }
+        }
+        contentContainer.addView(sumCard)
+    }
+
+    private fun requestNotificationAndSchedule(haul: HaulConfig) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        scheduleHaulWork(haul)
+        toast("Pengingat haul disimpan")
+    }
+
+    private fun scheduleHaulWork(haul: HaulConfig) {
+        val daysLeft = daysUntilIso(haul.dateIso) - haul.remindDaysBefore
+        val delayDays = max(0L, daysLeft.toLong())
+        val req = OneTimeWorkRequestBuilder<HaulReminderWorker>()
+            .setInitialDelay(delayDays, TimeUnit.DAYS)
+            .setInputData(Data.Builder().putString("note", haul.note).build())
+            .build()
+        WorkManager.getInstance(this).enqueueUniqueWork(
+            HaulReminderWorker.WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            req
+        )
+    }
+
+    // ==================== TAB 4: PANDUAN ====================
+    private fun renderPanduan() {
+        val s = store.loadSettings()
+        val setCard = makeCard()
+        setCard.addView(titleText("Acuan Harga & Nisab (Lokal)"))
+        setCard.addView(mutedText("Ubah manual sesuai harga di daerah Anda tanpa butuh internet.", bottom = dp(8)))
+
+        setCard.addView(fieldLabel("Zakat Fitrah Uang / jiwa (Rp)"))
+        val etFitrah = numberEdit(s.fitrahUang.toString())
+        setCard.addView(etFitrah)
+
+        setCard.addView(fieldLabel("Harga Beras / kg (Rp)", top = dp(8)))
+        val etBeras = numberEdit(s.berasKgPrice.toString())
+        setCard.addView(etBeras)
+
+        setCard.addView(fieldLabel("Tarif Fidyah / hari (Rp)", top = dp(8)))
+        val etFidyah = numberEdit(s.fidyahHari.toString())
+        setCard.addView(etFidyah)
+
+        setCard.addView(fieldLabel("Harga Emas / gram (Rp)", top = dp(8)))
+        val etGold = numberEdit(s.goldPriceGram.toString())
+        setCard.addView(etGold)
+
+        setCard.addView(Button(this).apply {
+            text = "Simpan Acuan"
+            isAllCaps = false
+            layoutParams = matchWrap(top = dp(10))
+            setOnClickListener {
+                store.saveSettings(
+                    ZakatSettings(
+                        fitrahUang = max(10_000L, etFitrah.text.toString().toLongOrNull() ?: ZakatDefaults.FITRAH_UANG_2026),
+                        berasKgPrice = max(5_000L, etBeras.text.toString().toLongOrNull() ?: ZakatDefaults.BERAS_KG_PRICE_DEFAULT),
+                        fidyahHari = max(5_000L, etFidyah.text.toString().toLongOrNull() ?: ZakatDefaults.FIDYAH_HARI_2026),
+                        goldPriceGram = max(100_000L, etGold.text.toString().toLongOrNull() ?: ZakatDefaults.GOLD_PRICE_FROM_NISAB_2026)
+                    )
+                )
+                toast("Acuan harga disimpan")
+            }
+        })
+        contentContainer.addView(setCard)
+
+        val discCard = makeCard(top = dp(12))
+        discCard.addView(titleText("Disclaimer & Privasi"))
+        discCard.addView(mutedText(
+            "ZakatKita adalah aplikasi edukasi independen dari Deenasty Studio dan tidak berafiliasi dengan BAZNAS, Kemenag, atau lembaga pemerintah mana pun. " +
+                "Hasil hitung bersifat estimasi, bukan fatwa resmi—untuk kasus khusus silakan konsultasikan dengan amil atau ustadz setempat. " +
+                "Seluruh data catatan zakat hanya tersimpan lokal di perangkat Anda. Aplikasi menampilkan iklan banner melalui Google AdMob.",
+            top = dp(4)
+        ))
+        contentContainer.addView(discCard)
+    }
+
+    // ==================== HELPER UI & UTIL ====================
+    private fun addRecord(type: String, title: String, summary: String, amountRp: Long, berasKg: Double) {
+        val list = store.loadRecords()
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        list.add(0, ZakatRecord("rec-${System.currentTimeMillis()}", type, title, summary, amountRp, berasKg, false, today))
+        store.saveRecords(list)
+        toast(""$title" disimpan ke tab Catatan")
+    }
+
+    private fun shareOrCopy(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("ZakatKita", text))
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        startActivity(Intent.createChooser(send, "Bagikan ringkasan zakat"))
+    }
+
+    private fun daysUntilIso(dateIso: String): Int {
+        return runCatching {
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val target = sdf.parse(dateIso) ?: return 0
+            val todayStr = sdf.format(Date())
+            val today = sdf.parse(todayStr) ?: return 0
+            ((target.time - today.time) / (1000L * 60L * 60L * 24L)).toInt()
+        }.getOrDefault(0)
+    }
+
+    private fun makeCard(top: Int = 0): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        layoutParams = matchWrap(top = top)
+    }
+
+    private fun titleText(s: String) = TextView(this).apply {
+        text = s
+        textSize = 15f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(color(R.color.slate_900))
+    }
+
+    private fun mutedText(s: String, top: Int = 0, bottom: Int = 0) = TextView(this).apply {
+        text = s
+        textSize = 12f
+        setTextColor(color(R.color.slate_500))
+        layoutParams = matchWrap(top = top, bottom = bottom)
+    }
+
+    private fun fieldLabel(s: String, top: Int = 0) = TextView(this).apply {
+        text = s
+        textSize = 12f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(color(R.color.slate_800))
+        layoutParams = matchWrap(top = top, bottom = dp(2))
+    }
+
+    private fun numberEdit(defaultValue: String) = EditText(this).apply {
+        inputType = InputType.TYPE_CLASS_NUMBER
+        setText(defaultValue)
+        textSize = 14f
+        minHeight = dp(44)
+    }
+
+    private fun resultBox(label: String, status: String, bigValue: String, subValue: String, positive: Boolean): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@MainActivity, if (positive) R.drawable.bg_result_emerald else R.drawable.bg_result_slate)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = matchWrap(top = dp(12))
+
+            addView(TextView(this@MainActivity).apply {
+                text = "$label · $status"
+                textSize = 11f
+                setTextColor(color(R.color.emerald_100))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = bigValue
+                textSize = 24f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(color(R.color.white))
+                layoutParams = matchWrap(top = dp(2))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = subValue
+                textSize = 11f
+                setTextColor(color(R.color.emerald_100))
+            })
+        }
+    }
+
+    private fun explainBox(textValue: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_info_amber)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = matchWrap(top = dp(10))
+
+            addView(TextView(this@MainActivity).apply {
+                text = "Kok angkanya segini?"
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(color(R.color.amber_900))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = textValue
+                textSize = 11.5f
+                setTextColor(color(R.color.amber_900))
+                layoutParams = matchWrap(top = dp(2))
+            })
+        }
+    }
+
+    private fun actionButtons(onSave: () -> Unit, onShare: () -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = matchWrap(top = dp(12))
+
+            val btnSave = Button(this@MainActivity).apply {
+                text = "Simpan"
+                isAllCaps = false
+                setTextColor(color(R.color.white))
+                setBackgroundColor(color(R.color.emerald_700))
+                layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(6) }
+                setOnClickListener { onSave() }
+            }
+            val btnShare = Button(this@MainActivity).apply {
+                text = "Bagikan / WA"
+                isAllCaps = false
+                setTextColor(color(R.color.emerald_800))
+                setBackgroundColor(color(R.color.emerald_50))
+                layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f)
+                setOnClickListener { onShare() }
+            }
+            addView(btnSave)
+            addView(btnShare)
+        }
+    }
+
+    private fun matchWrap(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply {
+        topMargin = top
+        bottomMargin = bottom
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun color(resId: Int) = ContextCompat.getColor(this, resId)
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+}
