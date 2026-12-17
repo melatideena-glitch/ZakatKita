@@ -248,11 +248,7 @@ class MainActivity : AppCompatActivity() {
                 )
             },
             onShare = {
-                val txt = "*Zakat Fitrah ($fitrahJiwa jiwa)*
-Total: ${if (fitrahMode == "beras") Formatters.kg(berasKg) else Formatters.rp(totalRp)}
-$explain
-
-_Dihitung via ZakatKita_"
+                val txt = "*Zakat Fitrah ($fitrahJiwa jiwa)*\nTotal: ${if (fitrahMode == "beras") Formatters.kg(berasKg) else Formatters.rp(totalRp)}\n$explain\n\n_Dihitung via ZakatKita_"
                 shareOrCopy(txt)
             }
         ))
@@ -292,11 +288,7 @@ _Dihitung via ZakatKita_"
                 fidyahDays = max(0, etDays.text.toString().toIntOrNull() ?: 0)
                 addRecord("Fidyah", "Fidyah ($fidyahDays hari)", "$fidyahDays hr x ${Formatters.rp(s.fidyahHari)} = ${Formatters.rp(fidyahDays * s.fidyahHari)}", fidyahDays * s.fidyahHari, 0.0)
             },
-            onShare = { shareOrCopy("*Fidyah Puasa ($fidyahDays hari)*
-Total: ${Formatters.rp(totalRp)}
-$explain
-
-_Dihitung via ZakatKita_") }
+            onShare = { shareOrCopy("*Fidyah Puasa ($fidyahDays hari)*\nTotal: ${Formatters.rp(totalRp)}\n$explain\n\n_Dihitung via ZakatKita_") }
         ))
         card.addView(Button(this).apply {
             text = "Perbarui Hitungan"
@@ -360,11 +352,7 @@ _Dihitung via ZakatKita_") }
                 val (w, z, _) = Formatters.incomeResult(incMain, incBonus, incDebt, incMonthly, incUseBaznas, s.goldPriceGram)
                 addRecord("Penghasilan", "Zakat Penghasilan", if (w) "${Formatters.rp(z)} (wajib)" else "Belum wajib nisab", z, 0.0)
             },
-            onShare = { shareOrCopy("*Zakat Penghasilan*
-Total: ${Formatters.rp(zakat)}
-$explain
-
-_Dihitung via ZakatKita_") }
+            onShare = { shareOrCopy("*Zakat Penghasilan*\nTotal: ${Formatters.rp(zakat)}\n$explain\n\n_Dihitung via ZakatKita_") }
         ))
         card.addView(Button(this).apply {
             text = "Hitung Ulang"
@@ -450,11 +438,7 @@ _Dihitung via ZakatKita_") }
                 maalHaulDone = cbHaul.isChecked
                 addRecord("Maal", "Zakat Maal & Emas", if (wajib) "${Formatters.rp(zakat)} (wajib)" else "Belum wajib / menunggu haul", zakat, 0.0)
             },
-            onShare = { shareOrCopy("*Zakat Maal & Emas*
-Total: ${Formatters.rp(zakat)}
-$explain
-
-_Dihitung via ZakatKita_") }
+            onShare = { shareOrCopy("*Zakat Maal & Emas*\nTotal: ${Formatters.rp(zakat)}\n$explain\n\n_Dihitung via ZakatKita_") }
         ))
         card.addView(Button(this).apply {
             text = "Hitung Ulang"
@@ -483,10 +467,7 @@ _Dihitung via ZakatKita_") }
         var totalFitrahRp = 0L
         var totalFidyahRp = 0L
         val waLines = StringBuilder()
-        waLines.append("*Ringkasan Zakat Keluarga — ZakatKita*
-Jumlah anggota: ${list.size} orang
-
-")
+        waLines.append("*Ringkasan Zakat Keluarga — ZakatKita*\nJumlah anggota: ${list.size} orang\n\n")
 
         list.forEachIndexed { idx, m ->
             val fRp = m.fidyahDays * s.fidyahHari
@@ -500,8 +481,7 @@ Jumlah anggota: ${list.size} orang
             }
             waLines.append("${idx + 1}. ${m.name}: $fitrahText")
             if (m.fidyahDays > 0) waLines.append(" + Fidyah ${m.fidyahDays} hr (${Formatters.rp(fRp)})")
-            waLines.append("
-")
+            waLines.append("\n")
 
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -511,8 +491,7 @@ Jumlah anggota: ${list.size} orang
                 layoutParams = matchWrap(bottom = dp(8))
             }
             val info = TextView(this).apply {
-                text = "${m.name}
-$fitrahText" + if (m.fidyahDays > 0) " · Fidyah ${m.fidyahDays} hr" else ""
+                text = "${m.name}\n$fitrahText" + if (m.fidyahDays > 0) " · Fidyah ${m.fidyahDays} hr" else ""
                 textSize = 12f
                 setTextColor(color(R.color.slate_900))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -553,13 +532,9 @@ $fitrahText" + if (m.fidyahDays > 0) " · Fidyah ${m.fidyahDays} hr" else ""
         card.addView(btnAdd)
 
         val grandTotal = totalFitrahRp + totalFidyahRp
-        waLines.append("
-*Total Tunai: ${Formatters.rp(grandTotal)}*
-")
-        if (totalBerasKg > 0) waLines.append("*Total Beras: ${Formatters.kg(totalBerasKg)}*
-")
-        waLines.append("
-_Dihitung via ZakatKita (estimasi edukatif)_")
+        waLines.append("\n*Total Tunai: ${Formatters.rp(grandTotal)}*\n")
+        if (totalBerasKg > 0) waLines.append("*Total Beras: ${Formatters.kg(totalBerasKg)}*\n")
+        waLines.append("\n_Dihitung via ZakatKita (estimasi edukatif)_")
 
         card.addView(resultBox(
             label = "Total Tunai Keluarga (${list.size} jiwa)",
@@ -670,9 +645,7 @@ _Dihitung via ZakatKita (estimasi edukatif)_")
                     layoutParams = matchWrap(bottom = dp(8))
                 }
                 val tv = TextView(this).apply {
-                    text = "${r.title} (${r.type})
-${r.summary}
-Status: ${if (r.paid) "Sudah Disalurkan" else "Rencana"} · ${r.date}"
+                    text = "${r.title} (${r.type})\n${r.summary}\nStatus: ${if (r.paid) "Sudah Disalurkan" else "Rencana"} · ${r.date}"
                     textSize = 12f
                     setTextColor(color(R.color.slate_800))
                 }
