@@ -771,7 +771,7 @@ class MainActivity : AppCompatActivity() {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         list.add(0, ZakatRecord("rec-${System.currentTimeMillis()}", type, title, summary, amountRp, berasKg, false, today))
         store.saveRecords(list)
-        toast(""$title" disimpan ke tab Catatan")
+        toast("$title" disimpan ke tab Catatan")
     }
 
     private fun shareOrCopy(text: String) {
