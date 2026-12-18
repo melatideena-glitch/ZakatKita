@@ -24,9 +24,11 @@ import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import java.text.SimpleDateFormat
@@ -45,11 +47,8 @@ class MainActivity : AppCompatActivity() {
 
     private var activeTab = R.id.nav_hitung
     private var calcSubTab = "fitrah" // fitrah | fidyah | penghasilan | maal
-    private var recordFilter = "semua" // semua | rencana | lunas
 
-    // State kalkulator sementara (di-persist saat simpan/ubah pengaturan)
-    private var fitrahJiwa = 1
-    private var fitrahMode = "uang" // uang | hargaBeras | beras
+    // State kalkulator sementara
     private var fidyahDays = 5
     private var incMonthly = true
     private var incUseBaznas = true
@@ -107,16 +106,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupAdMobBanner() {
-        MobileAds.initialize(this) {}
-        val banner = AdView(this)
-        banner.adUnitId = getString(R.string.admob_banner_id)
-        val dm = resources.displayMetrics
-        val adWidthDp = (dm.widthPixels / dm.density).toInt().coerceAtLeast(320)
-        banner.setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp))
+        // Ruang kosong tetap untuk banner AdMob (tanpa teks placeholder/error)
+        adContainer.minimumHeight = dp(56)
         adContainer.removeAllViews()
-        adContainer.addView(banner)
-        banner.loadAd(AdRequest.Builder().build())
-        adView = banner
+
+        // Wajib tunggu MobileAds.initialize selesai baru memanggil loadAd()
+        MobileAds.initialize(this) {
+            runOnUiThread {
+                val banner = AdView(this@MainActivity)
+                banner.adUnitId = getString(R.string.admob_banner_id)
+                val dm = resources.displayMetrics
+                val adWidthDp = (dm.widthPixels / dm.density).toInt().coerceAtLeast(320)
+                banner.setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this@MainActivity, adWidthDp))
+                banner.adListener = object : AdListener() {
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        android.util.Log.w("ZakatKitaAds", "Banner gagal dimuat: code=" + error.code)
+                    }
+                }
+                adContainer.addView(banner)
+                banner.loadAd(AdRequest.Builder().build())
+                adView = banner
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -137,9 +148,9 @@ class MainActivity : AppCompatActivity() {
         contentContainer.removeAllViews()
         when (activeTab) {
             R.id.nav_hitung -> renderHitung()
-            R.id.nav_keluarga -> renderKeluarga()
             R.id.nav_catatan -> renderCatatan()
             R.id.nav_panduan -> renderPanduan()
+            R.id.nav_edukasi -> renderEdukasi()
         }
     }
 
@@ -181,7 +192,7 @@ class MainActivity : AppCompatActivity() {
 
         val card = makeCard()
         when (calcSubTab) {
-            "fitrah" -> buildFitrahCard(card, settings)
+            "fitrah" -> buildFitrahFamilyCard(card, settings)
             "fidyah" -> buildFidyahCard(card, settings)
             "penghasilan" -> buildIncomeCard(card, settings)
             else -> buildMaalCard(card, settings)
@@ -189,85 +200,142 @@ class MainActivity : AppCompatActivity() {
         contentContainer.addView(card)
     }
 
-    private fun buildFitrahCard(card: LinearLayout, s: ZakatSettings) {
-        card.addView(titleText("Zakat Fitrah"))
-        card.addView(mutedText("Takaran 2,5 kg atau 3,5 liter beras per jiwa.", bottom = dp(10)))
+    // Zakat Fitrah sudah digabung dengan Mode Keluarga (daftar anggota, beras/uang, fidyah opsional)
+    private fun buildFitrahFamilyCard(card: LinearLayout, s: ZakatSettings) {
+        val list = store.loadFamily()
+        card.addView(titleText("Zakat Fitrah & Keluarga"))
+        card.addView(mutedText("Takaran 2,5 kg atau 3,5 liter beras per jiwa. Atur tiap anggota keluarga (beras/uang + fidyah bila ada) dalam satu daftar.", bottom = dp(10)))
 
-        card.addView(fieldLabel("Jumlah Jiwa"))
-        val etJiwa = numberEdit(fitrahJiwa.toString())
-        card.addView(etJiwa)
+        var totalBerasKg = 0.0
+        var totalFitrahRp = 0L
+        var totalFidyahRp = 0L
+        var totalFidyahDays = 0
+        val waLines = StringBuilder()
+        waLines.append("*Ringkasan Zakat Fitrah & Keluarga — ZakatKita*\nJumlah anggota: ${list.size} orang\n\n")
 
-        card.addView(fieldLabel("Cara Pembayaran", top = dp(10)))
-        val rg = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val modes = listOf("uang" to "Preset Uang", "hargaBeras" to "Harga Beras", "beras" to "Beras")
-        modes.forEach { (id, lbl) ->
-            val rb = RadioButton(this).apply {
-                text = lbl
-                textSize = 12f
-                isChecked = fitrahMode == id
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener {
-                    fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
-                    fitrahMode = id
-                    renderCurrentTab()
+        if (list.isEmpty()) {
+            card.addView(mutedText("Belum ada anggota keluarga. Tekan tombol Tambah Anggota di bawah.", bottom = dp(8)))
+        } else {
+            list.forEachIndexed { idx, m ->
+                val fRp = m.fidyahDays * s.fidyahHari
+                totalFidyahRp += fRp
+                totalFidyahDays += m.fidyahDays
+                val fitrahText = if (m.fitrahWithRice) {
+                    totalBerasKg += 2.5
+                    "Beras 2,5 kg"
+                } else {
+                    totalFitrahRp += s.fitrahUang
+                    "Uang ${Formatters.rp(s.fitrahUang)}"
                 }
-            }
-            rg.addView(rb)
-        }
-        card.addView(rg)
+                waLines.append("${idx + 1}. ${m.name}: $fitrahText")
+                if (m.fidyahDays > 0) waLines.append(" + Fidyah ${m.fidyahDays} hr (${Formatters.rp(fRp)})")
+                waLines.append("\n")
 
-        val berasKg = fitrahJiwa * 2.5
-        val uangPerJiwa = if (fitrahMode == "hargaBeras") (2.5 * s.berasKgPrice).roundToLong() else s.fitrahUang
-        val totalRp = if (fitrahMode == "beras") 0L else fitrahJiwa * uangPerJiwa
-        val explain = when (fitrahMode) {
-            "beras" -> "$fitrahJiwa jiwa x 2,5 kg = ${Formatters.kg(berasKg)}. Estimasi bila dirupiahkan (${Formatters.rp(s.berasKgPrice)}/kg): ${Formatters.rp((berasKg * s.berasKgPrice).roundToLong())}."
-            "hargaBeras" -> "${Formatters.rp(s.berasKgPrice)}/kg x 2,5 kg = ${Formatters.rp(uangPerJiwa)}/jiwa. Dikali $fitrahJiwa jiwa = ${Formatters.rp(totalRp)}."
-            else -> "$fitrahJiwa jiwa x ${Formatters.rp(s.fitrahUang)}/jiwa (acuan BAZNAS RI 2026: Rp50.000/jiwa) = ${Formatters.rp(totalRp)}."
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_info_amber)
+                    layoutParams = matchWrap(bottom = dp(8))
+                }
+                val info = TextView(this).apply {
+                    text = "${m.name}\n$fitrahText" + if (m.fidyahDays > 0) " · Fidyah ${m.fidyahDays} hr" else ""
+                    textSize = 12f
+                    setTextColor(color(R.color.slate_900))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val btnToggle = Button(this).apply {
+                    text = if (m.fitrahWithRice) "Beras" else "Uang"
+                    isAllCaps = false
+                    textSize = 11f
+                    setOnClickListener {
+                        m.fitrahWithRice = !m.fitrahWithRice
+                        store.saveFamily(list)
+                        renderCurrentTab()
+                    }
+                }
+                val btnDel = Button(this).apply {
+                    text = "Hapus"
+                    isAllCaps = false
+                    textSize = 11f
+                    setTextColor(color(R.color.rose_600))
+                    setOnClickListener {
+                        list.removeAt(idx)
+                        store.saveFamily(list)
+                        renderCurrentTab()
+                    }
+                }
+                row.addView(info)
+                row.addView(btnToggle)
+                row.addView(btnDel)
+                card.addView(row)
+            }
         }
+
+        val btnAdd = Button(this).apply {
+            text = "+ Tambah Anggota Keluarga"
+            isAllCaps = false
+            layoutParams = matchWrap(bottom = dp(10))
+            setOnClickListener { showAddFamilyDialog(list) }
+        }
+        card.addView(btnAdd)
+
+        val grandTotal = totalFitrahRp + totalFidyahRp
+        val berasEstimate = (totalBerasKg * s.berasKgPrice).roundToLong()
+        val explain = "Fitrah uang: ${Formatters.rp(s.fitrahUang)}/jiwa (acuan BAZNAS RI 2026: Rp50.000/jiwa). " +
+            "Beras: 2,5 kg/jiwa" + (if (totalBerasKg > 0) " (estimasi ${Formatters.rp(berasEstimate)} dengan harga ${Formatters.rp(s.berasKgPrice)}/kg)" else "") +
+            (if (totalFidyahDays > 0) ". Fidyah: $totalFidyahDays hr x ${Formatters.rp(s.fidyahHari)} = ${Formatters.rp(totalFidyahRp)}." else ".")
+
+        waLines.append("\n*Total Tunai: ${Formatters.rp(grandTotal)}*\n")
+        if (totalBerasKg > 0) waLines.append("*Total Beras: ${Formatters.kg(totalBerasKg)}*\n")
+        waLines.append("\n_Dihitung via ZakatKita (estimasi edukatif)_")
 
         card.addView(resultBox(
-            label = "Total Zakat Fitrah",
-            status = "Siap Dibayar",
-            bigValue = if (fitrahMode == "beras") Formatters.kg(berasKg) else Formatters.rp(totalRp),
-            subValue = if (fitrahMode == "beras") "Setara ${fitrahJiwa * 3.5} liter beras" else "Setara ${Formatters.kg(berasKg)} (${Formatters.rp(uangPerJiwa)}/jiwa)",
+            label = "Total Zakat Fitrah (${list.size} jiwa)",
+            status = if (totalBerasKg > 0) "+ ${Formatters.kg(totalBerasKg)} beras" else "Siap Dibayar",
+            bigValue = if (grandTotal == 0L && totalBerasKg > 0) Formatters.kg(totalBerasKg) else Formatters.rp(grandTotal),
+            subValue = "Uang Fitrah: ${Formatters.rp(totalFitrahRp)} · Fidyah: ${Formatters.rp(totalFidyahRp)}",
             positive = true
         ))
         card.addView(explainBox(explain))
-
         card.addView(actionButtons(
             onSave = {
-                fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
-                val rBeras = fitrahJiwa * 2.5
-                val rTotal = if (fitrahMode == "beras") 0L else fitrahJiwa * uangPerJiwa
                 addRecord(
                     "Fitrah",
-                    "Zakat Fitrah ($fitrahJiwa jiwa)",
-                    if (fitrahMode == "beras") "${Formatters.kg(rBeras)} beras" else "${Formatters.rp(rTotal)} (tunai)",
-                    rTotal,
-                    if (fitrahMode == "beras") rBeras else 0.0
+                    "Zakat Fitrah & Keluarga (${list.size} jiwa)",
+                    "${Formatters.rp(grandTotal)}" + if (totalBerasKg > 0) " + ${Formatters.kg(totalBerasKg)} beras" else "",
+                    grandTotal,
+                    totalBerasKg
                 )
             },
-            onShare = {
-                val txt = "*Zakat Fitrah ($fitrahJiwa jiwa)*\nTotal: ${if (fitrahMode == "beras") Formatters.kg(berasKg) else Formatters.rp(totalRp)}\n$explain\n\n_Dihitung via ZakatKita_"
-                shareOrCopy(txt)
-            }
+            onShare = { shareOrCopy(waLines.toString()) }
         ))
+    }
 
-        etJiwa.setOnEditorActionListener { _, _, _ ->
-            fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
-            renderCurrentTab()
-            true
+    private fun showAddFamilyDialog(list: MutableList<FamilyMember>) {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
         }
-        val btnHitung = Button(this).apply {
-            text = "Perbarui Hitungan"
-            isAllCaps = false
-            layoutParams = matchWrap(top = dp(8))
-            setOnClickListener {
-                fitrahJiwa = max(1, etJiwa.text.toString().toIntOrNull() ?: 1)
+        val etName = EditText(this).apply { hint = "Nama (mis: Anak 1)" }
+        val etFidyah = numberEdit("0").apply { hint = "Hari fidyah (0 jika tidak ada)" }
+        val cbRice = CheckBox(this).apply { text = "Bayar Zakat Fitrah pakai beras (2,5 kg)" }
+        layout.addView(etName)
+        layout.addView(etFidyah)
+        layout.addView(cbRice)
+
+        AlertDialog.Builder(this)
+            .setTitle("Tambah Anggota")
+            .setView(layout)
+            .setPositiveButton("Simpan") { _, _ ->
+                val name = etName.text.toString().trim().ifEmpty { "Anggota ${list.size + 1}" }
+                val days = max(0, etFidyah.text.toString().toIntOrNull() ?: 0)
+                list.add(FamilyMember("fam-${System.currentTimeMillis()}", name, cbRice.isChecked, days))
+                store.saveFamily(list)
                 renderCurrentTab()
             }
-        }
-        card.addView(btnHitung)
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun buildFidyahCard(card: LinearLayout, s: ZakatSettings) {
@@ -455,136 +523,7 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    // ==================== TAB 2: KELUARGA ====================
-    private fun renderKeluarga() {
-        val s = store.loadSettings()
-        val list = store.loadFamily()
-        val card = makeCard()
-        card.addView(titleText("Mode Keluarga"))
-        card.addView(mutedText("Hitung fitrah & fidyah tiap anggota keluarga, lalu salin ringkasannya ke WhatsApp.", bottom = dp(10)))
-
-        var totalBerasKg = 0.0
-        var totalFitrahRp = 0L
-        var totalFidyahRp = 0L
-        val waLines = StringBuilder()
-        waLines.append("*Ringkasan Zakat Keluarga — ZakatKita*\nJumlah anggota: ${list.size} orang\n\n")
-
-        list.forEachIndexed { idx, m ->
-            val fRp = m.fidyahDays * s.fidyahHari
-            totalFidyahRp += fRp
-            val fitrahText = if (m.fitrahWithRice) {
-                totalBerasKg += 2.5
-                "Beras 2,5 kg"
-            } else {
-                totalFitrahRp += s.fitrahUang
-                "Uang ${Formatters.rp(s.fitrahUang)}"
-            }
-            waLines.append("${idx + 1}. ${m.name}: $fitrahText")
-            if (m.fidyahDays > 0) waLines.append(" + Fidyah ${m.fidyahDays} hr (${Formatters.rp(fRp)})")
-            waLines.append("\n")
-
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_info_amber)
-                layoutParams = matchWrap(bottom = dp(8))
-            }
-            val info = TextView(this).apply {
-                text = "${m.name}\n$fitrahText" + if (m.fidyahDays > 0) " · Fidyah ${m.fidyahDays} hr" else ""
-                textSize = 12f
-                setTextColor(color(R.color.slate_900))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val btnToggle = Button(this).apply {
-                text = if (m.fitrahWithRice) "Beras" else "Uang"
-                isAllCaps = false
-                textSize = 11f
-                setOnClickListener {
-                    m.fitrahWithRice = !m.fitrahWithRice
-                    store.saveFamily(list)
-                    renderCurrentTab()
-                }
-            }
-            val btnDel = Button(this).apply {
-                text = "Hapus"
-                isAllCaps = false
-                textSize = 11f
-                setTextColor(color(R.color.rose_600))
-                setOnClickListener {
-                    list.removeAt(idx)
-                    store.saveFamily(list)
-                    renderCurrentTab()
-                }
-            }
-            row.addView(info)
-            row.addView(btnToggle)
-            row.addView(btnDel)
-            card.addView(row)
-        }
-
-        val btnAdd = Button(this).apply {
-            text = "+ Tambah Anggota Keluarga"
-            isAllCaps = false
-            layoutParams = matchWrap(bottom = dp(10))
-            setOnClickListener { showAddFamilyDialog(list) }
-        }
-        card.addView(btnAdd)
-
-        val grandTotal = totalFitrahRp + totalFidyahRp
-        waLines.append("\n*Total Tunai: ${Formatters.rp(grandTotal)}*\n")
-        if (totalBerasKg > 0) waLines.append("*Total Beras: ${Formatters.kg(totalBerasKg)}*\n")
-        waLines.append("\n_Dihitung via ZakatKita (estimasi edukatif)_")
-
-        card.addView(resultBox(
-            label = "Total Tunai Keluarga (${list.size} jiwa)",
-            status = if (totalBerasKg > 0) "+ ${Formatters.kg(totalBerasKg)} beras" else "Siap Dibayar",
-            bigValue = Formatters.rp(grandTotal),
-            subValue = "Uang Fitrah: ${Formatters.rp(totalFitrahRp)} · Fidyah: ${Formatters.rp(totalFidyahRp)}",
-            positive = true
-        ))
-        card.addView(actionButtons(
-            onSave = {
-                addRecord(
-                    "Keluarga",
-                    "Zakat Keluarga (${list.size} jiwa)",
-                    "${Formatters.rp(grandTotal)}" + if (totalBerasKg > 0) " + ${Formatters.kg(totalBerasKg)} beras" else "",
-                    grandTotal,
-                    totalBerasKg
-                )
-            },
-            onShare = { shareOrCopy(waLines.toString()) }
-        ))
-        contentContainer.addView(card)
-    }
-
-    private fun showAddFamilyDialog(list: MutableList<FamilyMember>) {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
-        }
-        val etName = EditText(this).apply { hint = "Nama (mis: Anak 1)" }
-        val etFidyah = numberEdit("0").apply { hint = "Hari fidyah (0 jika tidak ada)" }
-        val cbRice = CheckBox(this).apply { text = "Bayar Zakat Fitrah pakai beras (2,5 kg)" }
-        layout.addView(etName)
-        layout.addView(etFidyah)
-        layout.addView(cbRice)
-
-        AlertDialog.Builder(this)
-            .setTitle("Tambah Anggota")
-            .setView(layout)
-            .setPositiveButton("Simpan") { _, _ ->
-                val name = etName.text.toString().trim().ifEmpty { "Anggota ${list.size + 1}" }
-                val days = max(0, etFidyah.text.toString().toIntOrNull() ?: 0)
-                list.add(FamilyMember("fam-${System.currentTimeMillis()}", name, cbRice.isChecked, days))
-                store.saveFamily(list)
-                renderCurrentTab()
-            }
-            .setNegativeButton("Batal", null)
-            .show()
-    }
-
-    // ==================== TAB 3: CATATAN & PENGINGAT HAUL ====================
+    // ==================== TAB 2: CATATAN & PENGINGAT HAUL ====================
     private fun renderCatatan() {
         val haul = store.loadHaul()
         val haulDays = daysUntilIso(haul.dateIso)
@@ -635,7 +574,7 @@ class MainActivity : AppCompatActivity() {
         sumCard.addView(mutedText("Rencana: ${Formatters.rp(totalRencana)}  ·  Disalurkan: ${Formatters.rp(totalLunas)}", bottom = dp(8)))
 
         if (records.isEmpty()) {
-            sumCard.addView(mutedText("Belum ada catatan tersimpan. Tekan tombol Simpan di tab Hitung atau Keluarga."))
+            sumCard.addView(mutedText("Belum ada catatan tersimpan. Tekan tombol Simpan di tab Hitung."))
         } else {
             records.forEachIndexed { idx, r ->
                 val row = LinearLayout(this).apply {
@@ -713,7 +652,7 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    // ==================== TAB 4: PANDUAN ====================
+    // ==================== TAB 3: PANDUAN ====================
     private fun renderPanduan() {
         val s = store.loadSettings()
         val setCard = makeCard()
@@ -763,6 +702,62 @@ class MainActivity : AppCompatActivity() {
             top = dp(4)
         ))
         contentContainer.addView(discCard)
+    }
+
+    // ==================== TAB 4: EDUKASI (pojok kanan) ====================
+    private fun renderEdukasi() {
+        val sections = listOf(
+            Triple(
+                "Pengertian Zakat",
+                "Secara bahasa, zakat berarti suci, tumbuh, dan berkah. Secara istilah, zakat adalah kadar harta tertentu yang wajib dikeluarkan oleh seorang Muslim apabila telah memenuhi syarat untuk diberikan kepada golongan yang berhak (mustahik).",
+                "Zakat termasuk rukun Islam yang ketiga dan berfungsi menyucikan jiwa serta harta."
+            ),
+            Triple(
+                "Niat Zakat Fitrah (Diri Sendiri)",
+                "نَوَيْتُ أَنْ أُخْرِجَ زَكَاةَ الْفِطْرِ عَنْ نَفْسِي فَرْضًا لِلَّهِ تَعَالَى\n\nNawaitu an ukhrija zakaatal fithri 'an nafsii fardhan lillaahi ta'aalaa.",
+                "Artinya: Aku niat mengeluarkan zakat fitrah untuk diriku sendiri, fardhu karena Allah Ta'ala."
+            ),
+            Triple(
+                "Niat Zakat Fitrah (Seluruh Keluarga)",
+                "نَوَيْتُ أَنْ أُخْرِجَ زَكَاةَ الْفِطْرِ عَنِّي وَعَنْ جَمِيعِ مَا يَلْزَمُنِي نَفَقَاتُهُمْ شَرْعًا فَرْضًا لِلَّهِ تَعَالَى\n\nNawaitu an ukhrija zakaatal fithri 'annii wa 'an jamii'i maa yalzamunii nafaqaatuhum syar'an fardhan lillaahi ta'aalaa.",
+                "Artinya: Aku niat mengeluarkan zakat fitrah untuk diriku dan seluruh orang yang nafkahnya menjadi tanggunganku, fardhu karena Allah Ta'ala."
+            ),
+            Triple(
+                "Niat Zakat Maal & Penghasilan",
+                "نَوَيْتُ أَنْ أُخْرِجَ زَكَاةَ مَالِي فَرْضًا لِلَّهِ تَعَالَى\n\nNawaitu an ukhrija zakaata maalii fardhan lillaahi ta'aalaa.",
+                "Artinya: Aku niat mengeluarkan zakat hartaku, fardhu karena Allah Ta'ala."
+            ),
+            Triple(
+                "Ketentuan Singkat Fidyah",
+                "Fidyah wajib bagi orang yang tidak mampu berpuasa Ramadan karena uzur syar'i, seperti lansia renta, penderita sakit berat yang kecil kemungkinan sembuh, atau ibu hamil/menyusui sesuai arahan medis.",
+                "Caranya dengan memberi makan satu orang miskin untuk setiap hari puasa yang ditinggalkan."
+            ),
+            Triple(
+                "8 Golongan Penerima Zakat (Mustahik)",
+                "1. Fakir (tidak punya harta & pekerjaan layak)\n2. Miskin (penghasilan tidak cukup kebutuhan pokok)\n3. Amil (pengelola zakat)\n4. Mualaf (baru masuk Islam)\n5. Riqab (memerdekakan hamba sahaya)\n6. Gharimin (orang yang berhutang untuk kebutuhan halal)\n7. Fi Sabilillah (perjuangan di jalan Allah)\n8. Ibnu Sabil (musafir yang kehabisan bekal)",
+                "Acuan: QS. At-Taubah ayat 60."
+            )
+        )
+
+        sections.forEachIndexed { idx, (judul, isi, catatan) ->
+            val card = makeCard(top = if (idx == 0) 0 else dp(10))
+            card.addView(titleText(judul))
+            card.addView(TextView(this).apply {
+                text = isi
+                textSize = 12.5f
+                setTextColor(color(R.color.slate_800))
+                setLineSpacing(dp(3).toFloat(), 1f)
+                layoutParams = matchWrap(top = dp(6))
+            })
+            card.addView(TextView(this).apply {
+                text = catatan
+                textSize = 11f
+                setTextColor(color(R.color.emerald_800))
+                setTypeface(null, Typeface.ITALIC)
+                layoutParams = matchWrap(top = dp(6))
+            })
+            contentContainer.addView(card)
+        }
     }
 
     // ==================== HELPER UI & UTIL ====================
