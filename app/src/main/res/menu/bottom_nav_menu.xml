@@ -5,15 +5,15 @@
         android:icon="@android:drawable/ic_menu_compass"
         android:title="@string/tab_hitung" />
     <item
-        android:id="@+id/nav_keluarga"
-        android:icon="@android:drawable/ic_menu_myplaces"
-        android:title="@string/tab_keluarga" />
-    <item
         android:id="@+id/nav_catatan"
         android:icon="@android:drawable/ic_menu_agenda"
         android:title="@string/tab_catatan" />
     <item
         android:id="@+id/nav_panduan"
-        android:icon="@android:drawable/ic_menu_info_details"
+        android:icon="@android:drawable/ic_menu_manage"
         android:title="@string/tab_panduan" />
+    <item
+        android:id="@+id/nav_edukasi"
+        android:icon="@android:drawable/ic_menu_info_details"
+        android:title="@string/tab_edukasi" />
 </menu>
