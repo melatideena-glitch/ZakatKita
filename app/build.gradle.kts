@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -14,9 +16,10 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // ID Banner AdMob DEFAULT = Test ID resmi Google (AMAN untuk debug & closed testing).
+        // ID Banner & App Open AdMob DEFAULT = Test ID resmi Google (AMAN untuk debug & closed testing).
         // Ganti dengan Ad Unit ID asli dari dashboard AdMob sebelum rilis produksi.
         resValue("string", "admob_banner_id", "ca-app-pub-3940256099945444/6300978111")
+        resValue("string", "admob_app_open_id", "ca-app-pub-3940256099945444/9257395921")
     }
 
     // Signing rilis otomatis dari GitHub Secrets jika tersedia
@@ -56,7 +59,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
