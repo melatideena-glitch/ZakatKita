@@ -811,7 +811,7 @@ class MainActivity : AppCompatActivity() {
             Triple(
                 "Hikmah & Keutamaan Zakat",
                 "Zakat membersihkan harta dari hak orang lain, melatih kepedulian sosial, mengurangi kesenjangan ekonomi, serta menghadirkan keberkahan dan ketenangan hati bagi yang menunaikannya.",
-                ""Ambillah zakat dari sebagian harta mereka, dengan zakat itu kamu membersihkan dan menyucikan mereka." (QS. At-Taubah: 103)"
+                "“Ambillah zakat dari sebagian harta mereka, dengan zakat itu kamu membersihkan dan menyucikan mereka.” (QS. At-Taubah: 103)"
             )
         )
 
