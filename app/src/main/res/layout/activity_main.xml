@@ -57,7 +57,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Area Konten Scrollable (otomatis mengisi ruang antara header & banner AdMob) -->
+    <!-- Area Konten Scrollable -->
     <ScrollView
         android:id="@+id/mainScroll"
         android:layout_width="match_parent"
@@ -74,23 +74,7 @@
             android:orientation="vertical" />
     </ScrollView>
 
-    <!-- Garis pemisah tipis agar iklan tidak berdempetan dengan tombol konten -->
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/slate_200" />
-
-    <!-- Slot Banner AdMob (Anchored Adaptive Banner, aman dari salah klik) -->
-    <FrameLayout
-        android:id="@+id/adContainer"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/surface_white"
-        android:gravity="center"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp" />
-
-    <!-- Garis pemisah tipis antara Banner AdMob & Bottom Navigation -->
+    <!-- Garis pemisah tipis antara konten & Bottom Navigation -->
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
@@ -107,4 +91,20 @@
         app:itemTextColor="@color/emerald_800"
         app:labelVisibilityMode="labeled"
         app:menu="@menu/bottom_nav_menu" />
+
+    <!-- Garis pemisah tipis antara Bottom Navigation & Banner AdMob -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/slate_200" />
+
+    <!-- Slot Banner AdMob di posisi paling bawah -->
+    <FrameLayout
+        android:id="@+id/adContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/surface_white"
+        android:gravity="center"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp" />
 </LinearLayout>
