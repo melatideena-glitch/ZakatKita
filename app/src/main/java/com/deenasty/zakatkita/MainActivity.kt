@@ -24,7 +24,10 @@ import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.FullScreenContentCallback
+import com.google.android.gms.ads.appopen.AppOpenAd
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
@@ -44,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adContainer: FrameLayout
     private lateinit var tvRamadanBadge: TextView
     private var adView: AdView? = null
+    private var appOpenShownThisLaunch = false
 
     private var activeTab = R.id.nav_hitung
     private var calcSubTab = "fitrah" // fitrah | fidyah | penghasilan | maal
@@ -88,7 +92,8 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             header.setPadding(dp(16), bars.top + dp(12), dp(16), dp(12))
-            bottomNav.setPadding(0, 0, 0, bars.bottom)
+            bottomNav.setPadding(0, 0, 0, 0)
+            adContainer.setPadding(0, dp(4), 0, bars.bottom + dp(4))
             insets
         }
 
@@ -106,19 +111,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupAdMobBanner() {
-        // Ruang kosong tetap untuk banner AdMob (tanpa teks placeholder/error)
+        // Slot sementara "Iklan di sini" di posisi paling bawah.
+        // PENTING: Hapus teks placeholder ini (biarkan ruang kosong) saat rilis produksi ke Google Play.
         adContainer.minimumHeight = dp(56)
+        val adPlaceholder = TextView(this).apply {
+            text = "Iklan di sini"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.slate_500))
+            setBackgroundColor(color(R.color.slate_100))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(50)
+            )
+        }
         adContainer.removeAllViews()
+        adContainer.addView(adPlaceholder)
 
-        // Wajib tunggu MobileAds.initialize selesai baru memanggil loadAd()
+        // Wajib tunggu MobileAds.initialize selesai baru memuat Banner & App Open Ad
         MobileAds.initialize(this) {
             runOnUiThread {
+                // 1) Banner AdMob paling bawah
                 val banner = AdView(this@MainActivity)
                 banner.adUnitId = getString(R.string.admob_banner_id)
                 val dm = resources.displayMetrics
                 val adWidthDp = (dm.widthPixels / dm.density).toInt().coerceAtLeast(320)
                 banner.setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this@MainActivity, adWidthDp))
                 banner.adListener = object : AdListener() {
+                    override fun onAdLoaded() {
+                        adPlaceholder.visibility = View.GONE
+                    }
+
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         android.util.Log.w("ZakatKitaAds", "Banner gagal dimuat: code=" + error.code)
                     }
@@ -126,8 +149,36 @@ class MainActivity : AppCompatActivity() {
                 adContainer.addView(banner)
                 banner.loadAd(AdRequest.Builder().build())
                 adView = banner
+
+                // 2) App Open Ad (iklan pop-up saat aplikasi dibuka)
+                loadAndShowAppOpenAd()
             }
         }
+    }
+
+    private fun loadAndShowAppOpenAd() {
+        if (appOpenShownThisLaunch) return
+        AppOpenAd.load(
+            this,
+            getString(R.string.admob_app_open_id),
+            AdRequest.Builder().build(),
+            object : AppOpenAd.AppOpenAdLoadCallback() {
+                override fun onAdLoaded(ad: AppOpenAd) {
+                    if (isFinishing || isDestroyed || appOpenShownThisLaunch) return
+                    appOpenShownThisLaunch = true
+                    ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                        override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                            android.util.Log.w("ZakatKitaAds", "App Open gagal tampil: code=" + adError.code)
+                        }
+                    }
+                    ad.show(this@MainActivity)
+                }
+
+                override fun onAdFailedToLoad(error: LoadAdError) {
+                    android.util.Log.w("ZakatKitaAds", "App Open gagal dimuat: code=" + error.code)
+                }
+            }
+        )
     }
 
     override fun onDestroy() {
@@ -736,6 +787,31 @@ class MainActivity : AppCompatActivity() {
                 "8 Golongan Penerima Zakat (Mustahik)",
                 "1. Fakir (tidak punya harta & pekerjaan layak)\n2. Miskin (penghasilan tidak cukup kebutuhan pokok)\n3. Amil (pengelola zakat)\n4. Mualaf (baru masuk Islam)\n5. Riqab (memerdekakan hamba sahaya)\n6. Gharimin (orang yang berhutang untuk kebutuhan halal)\n7. Fi Sabilillah (perjuangan di jalan Allah)\n8. Ibnu Sabil (musafir yang kehabisan bekal)",
                 "Acuan: QS. At-Taubah ayat 60."
+            ),
+            Triple(
+                "Perbedaan Zakat, Infak, dan Sedekah",
+                "• Zakat: hukumnya WAJIB bila memenuhi syarat (nisab & haul), kadarnya ditentukan (mis. 2,5% atau 2,5 kg beras), penerimanya terbatas 8 golongan mustahik.\n• Infak: mengeluarkan sebagian harta untuk kebaikan (hukumnya sunnah kecuali nazar/nafkah wajib), jumlah & waktunya bebas, penerima lebih luas (keluarga, masjid, dsb.).\n• Sedekah: cakupannya paling luas, tidak harus berupa harta — bisa berupa tenaga, ilmu, makanan, hingga senyuman dan bantuan ringan.",
+                "Ringkasnya: Zakat itu wajib & terukur; Infak berbentuk harta secara sukarela; Sedekah bisa harta maupun amal kebaikan."
+            ),
+            Triple(
+                "Kapan Waktu Membayar Zakat?",
+                "• Zakat Fitrah: mulai awal Ramadan sampai sebelum salat Idulfitri. Waktu paling utama (afdal) adalah pagi hari setelah Subuh menjelang salat Id. Jika lewat salat Id, nilainya menjadi sedekah biasa.\n• Zakat Penghasilan: bisa dibayar setiap bulan saat menerima gaji (analog panen) atau digabung setahun sekali.\n• Zakat Maal (Emas/Tabungan): dibayar setelah harta mencapai nisab dan bertahan selama 1 tahun Hijriah (haul).\n• Fidyah: boleh dibayar sejak hari pertama puasa ditinggalkan, selama Ramadan, atau sesudahnya sebelum Ramadan berikutnya.",
+                "Catatan: Pastikan zakat fitrah tersalurkan tepat waktu agar penerima bisa memanfaatkannya di hari raya."
+            ),
+            Triple(
+                "Apa Itu Nisab dan Haul?",
+                "• Nisab: batas minimum jumlah harta yang mewajibkan seseorang berzakat. Untuk zakat maal & penghasilan, nisab umumnya disetarakan dengan 85 gram emas.\n• Haul: masa kepemilikan harta selama 1 tahun penuh (354 hari kalender Hijriah). Jika harta di bawah nisab sebelum setahun penuh, kewajiban zakat maal gugur.",
+                "Acuan nominal nisab di Indonesia diperbarui setiap tahun oleh BAZNAS RI."
+            ),
+            Triple(
+                "Syarat Wajib Zakat Maal",
+                "1. Beragama Islam\n2. Merdeka (tidak terikat perbudakan)\n3. Pemilik penuh atas harta tersebut\n4. Harta berkembang atau berpotensi berkembang (tabungan, emas, usaha)\n5. Mencapai nisab\n6. Telah melewati haul (1 tahun Hijriah) untuk harta simpanan\n7. Bebas dari utang jatuh tempo yang mengurangi nilai harta hingga di bawah nisab",
+                "Jika salah satu syarat belum terpenuhi, harta tersebut tidak wajib dizakati — namun tetap dianjurkan bersedekah."
+            ),
+            Triple(
+                "Hikmah & Keutamaan Zakat",
+                "Zakat membersihkan harta dari hak orang lain, melatih kepedulian sosial, mengurangi kesenjangan ekonomi, serta menghadirkan keberkahan dan ketenangan hati bagi yang menunaikannya.",
+                ""Ambillah zakat dari sebagian harta mereka, dengan zakat itu kamu membersihkan dan menyucikan mereka." (QS. At-Taubah: 103)"
             )
         )
 
