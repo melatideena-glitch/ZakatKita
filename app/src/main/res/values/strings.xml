@@ -3,9 +3,9 @@
     <string name="app_name">ZakatKita</string>
     <string name="studio_subtitle">Deenasty Studio · 100% Offline</string>
     <string name="tab_hitung">Hitung</string>
-    <string name="tab_keluarga">Keluarga</string>
     <string name="tab_catatan">Catatan</string>
     <string name="tab_panduan">Panduan</string>
+    <string name="tab_edukasi">Edukasi</string>
     <string name="notif_channel_name">Pengingat Haul Zakat</string>
     <string name="notif_channel_desc">Notifikasi pengingat tanggal jatuh tempo zakat tahunan.</string>
 </resources>
