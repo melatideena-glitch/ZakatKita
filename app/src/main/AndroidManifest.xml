@@ -16,10 +16,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.ZakatKita">
 
-        <!-- Test App ID resmi Google AdMob. Ganti dengan App ID asli saat rilis produksi. -->
+        <!-- App ID produksi Google AdMob ZakatKita (Deenasty Studio) -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-3940256099945444~3347511713" />
+            android:value="ca-app-pub-1928461386631009~5373251062" />
 
         <activity
             android:name=".MainActivity"
