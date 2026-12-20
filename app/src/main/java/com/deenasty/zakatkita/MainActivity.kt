@@ -116,22 +116,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupAdMobBanner() {
-        // Slot sementara "Iklan di sini" di posisi paling bawah.
-        // PENTING: Hapus teks placeholder ini (biarkan ruang kosong) saat rilis produksi ke Google Play.
+        // Ruang kosong bersih untuk banner AdMob paling bawah (tanpa teks placeholder)
         adContainer.minimumHeight = dp(56)
-        val adPlaceholder = TextView(this).apply {
-            text = "Iklan di sini"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(color(R.color.slate_500))
-            setBackgroundColor(color(R.color.slate_100))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(50)
-            )
-        }
         adContainer.removeAllViews()
-        adContainer.addView(adPlaceholder)
 
         // Wajib tunggu MobileAds.initialize selesai baru memuat Banner & App Open Ad
         MobileAds.initialize(this) {
@@ -143,10 +130,6 @@ class MainActivity : AppCompatActivity() {
                 val adWidthDp = (dm.widthPixels / dm.density).toInt().coerceAtLeast(320)
                 banner.setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this@MainActivity, adWidthDp))
                 banner.adListener = object : AdListener() {
-                    override fun onAdLoaded() {
-                        adPlaceholder.visibility = View.GONE
-                    }
-
                     override fun onAdFailedToLoad(error: LoadAdError) {
                         android.util.Log.w("ZakatKitaAds", "Banner gagal dimuat: code=" + error.code)
                     }
@@ -178,8 +161,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun canShowAppOpenAgain(): Boolean {
-        // Jeda minimal 30 detik agar tidak mengganggu saat bolak-balik aplikasi
-        return (System.currentTimeMillis() - lastAppOpenShownMs) >= 30_000L
+        // Jeda minimal 30 menit agar nyaman untuk pengguna produksi
+        return (System.currentTimeMillis() - lastAppOpenShownMs) >= 30L * 60_000L
     }
 
     private fun loadAndShowAppOpenAd() {
