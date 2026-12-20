@@ -16,10 +16,9 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // ID Banner & App Open AdMob DEFAULT = Test ID resmi Google (AMAN untuk debug & closed testing).
-        // Ganti dengan Ad Unit ID asli dari dashboard AdMob sebelum rilis produksi.
-        resValue("string", "admob_banner_id", "ca-app-pub-3940256099945444/6300978111")
-        resValue("string", "admob_app_open_id", "ca-app-pub-3940256099945444/9257395921")
+        // ID Banner & App Open AdMob produksi ZakatKita (Deenasty Studio)
+        resValue("string", "admob_banner_id", "ca-app-pub-1928461386631009/3433804231")
+        resValue("string", "admob_app_open_id", "ca-app-pub-1928461386631009/2635727884")
     }
 
     // Signing rilis otomatis dari GitHub Secrets jika tersedia
