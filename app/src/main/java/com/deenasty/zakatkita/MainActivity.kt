@@ -47,7 +47,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adContainer: FrameLayout
     private lateinit var tvRamadanBadge: TextView
     private var adView: AdView? = null
+    private var appOpenAd: AppOpenAd? = null
+    private var appOpenLoadTimeMs = 0L
+    private var isLoadingAppOpen = false
+    private var isShowingAppOpen = false
     private var appOpenShownThisLaunch = false
+    private var lastAppOpenShownMs = 0L
 
     private var activeTab = R.id.nav_hitung
     private var calcSubTab = "fitrah" // fitrah | fidyah | penghasilan | maal
@@ -156,29 +161,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Saat aplikasi kembali dari background, tampilkan App Open Ad jika sudah siap
+        if (appOpenAd != null && !isShowingAppOpen && canShowAppOpenAgain()) {
+            showAppOpenAdIfReady()
+        } else if (appOpenAd == null && !isLoadingAppOpen && appOpenShownThisLaunch) {
+            loadAppOpenAd(showWhenReady = false)
+        }
+    }
+
+    private fun isAppOpenValid(): Boolean {
+        if (appOpenAd == null) return false
+        val fourHoursMs = 4L * 60L * 60L * 1000L
+        return (System.currentTimeMillis() - appOpenLoadTimeMs) < fourHoursMs
+    }
+
+    private fun canShowAppOpenAgain(): Boolean {
+        // Jeda minimal 30 detik agar tidak mengganggu saat bolak-balik aplikasi
+        return (System.currentTimeMillis() - lastAppOpenShownMs) >= 30_000L
+    }
+
     private fun loadAndShowAppOpenAd() {
-        if (appOpenShownThisLaunch) return
+        loadAppOpenAd(showWhenReady = true)
+    }
+
+    private fun loadAppOpenAd(showWhenReady: Boolean) {
+        if (isLoadingAppOpen || isAppOpenValid()) {
+            if (showWhenReady && isAppOpenValid()) showAppOpenAdIfReady()
+            return
+        }
+        isLoadingAppOpen = true
         AppOpenAd.load(
             this,
             getString(R.string.admob_app_open_id),
             AdRequest.Builder().build(),
             object : AppOpenAd.AppOpenAdLoadCallback() {
                 override fun onAdLoaded(ad: AppOpenAd) {
-                    if (isFinishing || isDestroyed || appOpenShownThisLaunch) return
-                    appOpenShownThisLaunch = true
-                    ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-                        override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                            android.util.Log.w("ZakatKitaAds", "App Open gagal tampil: code=" + adError.code)
-                        }
+                    isLoadingAppOpen = false
+                    appOpenAd = ad
+                    appOpenLoadTimeMs = System.currentTimeMillis()
+                    if (showWhenReady && !appOpenShownThisLaunch && !isFinishing && !isDestroyed) {
+                        showAppOpenAdIfReady()
                     }
-                    ad.show(this@MainActivity)
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
+                    isLoadingAppOpen = false
+                    appOpenAd = null
                     android.util.Log.w("ZakatKitaAds", "App Open gagal dimuat: code=" + error.code)
                 }
             }
         )
+    }
+
+    private fun showAppOpenAdIfReady() {
+        val ad = appOpenAd ?: return
+        if (isShowingAppOpen || isFinishing || isDestroyed || !isAppOpenValid()) return
+        isShowingAppOpen = true
+        appOpenShownThisLaunch = true
+        lastAppOpenShownMs = System.currentTimeMillis()
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                appOpenAd = null
+                isShowingAppOpen = false
+                loadAppOpenAd(showWhenReady = false)
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                appOpenAd = null
+                isShowingAppOpen = false
+                android.util.Log.w("ZakatKitaAds", "App Open gagal tampil: code=" + adError.code)
+                loadAppOpenAd(showWhenReady = false)
+            }
+        }
+        ad.show(this)
     }
 
     override fun onDestroy() {
@@ -273,7 +330,7 @@ class MainActivity : AppCompatActivity() {
                 totalFidyahDays += m.fidyahDays
                 val fitrahText = if (m.fitrahWithRice) {
                     totalBerasKg += 2.5
-                    "Beras 2,5 kg"
+                    "Beras 2,5 kg / 3,5 liter"
                 } else {
                     totalFitrahRp += s.fitrahUang
                     "Uang ${Formatters.rp(s.fitrahUang)}"
@@ -332,19 +389,21 @@ class MainActivity : AppCompatActivity() {
         card.addView(btnAdd)
 
         val grandTotal = totalFitrahRp + totalFidyahRp
+        val totalBerasLiter = totalBerasKg * 1.4
+        val berasLabel = "${Formatters.kg(totalBerasKg)} / ${fmtLiter(totalBerasLiter)}"
         val berasEstimate = (totalBerasKg * s.berasKgPrice).roundToLong()
         val explain = "Fitrah uang: ${Formatters.rp(s.fitrahUang)}/jiwa (acuan BAZNAS RI 2026: Rp50.000/jiwa). " +
-            "Beras: 2,5 kg/jiwa" + (if (totalBerasKg > 0) " (estimasi ${Formatters.rp(berasEstimate)} dengan harga ${Formatters.rp(s.berasKgPrice)}/kg)" else "") +
+            "Beras: 2,5 kg atau 3,5 liter/jiwa" + (if (totalBerasKg > 0) " (total $berasLabel, estimasi ${Formatters.rp(berasEstimate)} dengan harga ${Formatters.rp(s.berasKgPrice)}/kg)" else "") +
             (if (totalFidyahDays > 0) ". Fidyah: $totalFidyahDays hr x ${Formatters.rp(s.fidyahHari)} = ${Formatters.rp(totalFidyahRp)}." else ".")
 
         waLines.append("\n*Total Tunai: ${Formatters.rp(grandTotal)}*\n")
-        if (totalBerasKg > 0) waLines.append("*Total Beras: ${Formatters.kg(totalBerasKg)}*\n")
+        if (totalBerasKg > 0) waLines.append("*Total Beras: $berasLabel*\n")
         waLines.append("\n_Dihitung via ZakatKita (estimasi edukatif)_")
 
         card.addView(resultBox(
             label = "Total Zakat Fitrah (${list.size} jiwa)",
-            status = if (totalBerasKg > 0) "+ ${Formatters.kg(totalBerasKg)} beras" else "Siap Dibayar",
-            bigValue = if (grandTotal == 0L && totalBerasKg > 0) Formatters.kg(totalBerasKg) else Formatters.rp(grandTotal),
+            status = if (totalBerasKg > 0) "+ $berasLabel" else "Siap Dibayar",
+            bigValue = if (grandTotal == 0L && totalBerasKg > 0) berasLabel else Formatters.rp(grandTotal),
             subValue = "Uang Fitrah: ${Formatters.rp(totalFitrahRp)} · Fidyah: ${Formatters.rp(totalFidyahRp)}",
             positive = true
         ))
@@ -354,13 +413,99 @@ class MainActivity : AppCompatActivity() {
                 addRecord(
                     "Fitrah",
                     "Zakat Fitrah & Keluarga (${list.size} jiwa)",
-                    "${Formatters.rp(grandTotal)}" + if (totalBerasKg > 0) " + ${Formatters.kg(totalBerasKg)} beras" else "",
+                    "${Formatters.rp(grandTotal)}" + if (totalBerasKg > 0) " + $berasLabel" else "",
                     grandTotal,
                     totalBerasKg
                 )
             },
             onShare = { shareOrCopy(waLines.toString()) }
         ))
+        card.addView(buildRiceConverterCard())
+    }
+
+    private fun fmtLiter(liter: Double): String {
+        val rounded = (liter * 10.0).roundToLong() / 10.0
+        val text = if (rounded % 1.0 == 0.0) rounded.toLong().toString() else String.format(Locale.US, "%.1f", rounded).replace(".", ",")
+        return "$text liter"
+    }
+
+    private fun buildRiceConverterCard(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_info_amber)
+            layoutParams = matchWrap(top = dp(12))
+        }
+        box.addView(titleText("Konversi Beras (kg ↔ liter)"))
+        box.addView(mutedText("Standar acuan zakat fitrah: 2,5 kg = 3,5 liter (1 kg ≈ 1,4 liter).", bottom = dp(8)))
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = matchWrap(bottom = dp(6))
+        }
+        val etKg = EditText(this).apply {
+            hint = "Kilogram (kg)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 13f
+            setText("2.5")
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        val etLiter = EditText(this).apply {
+            hint = "Liter"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 13f
+            setText("3.5")
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        row.addView(etKg)
+        row.addView(etLiter)
+        box.addView(row)
+
+        val tvResult = TextView(this).apply {
+            text = "2,5 kg = 3,5 liter"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(color(R.color.emerald_800))
+            layoutParams = matchWrap(bottom = dp(6))
+        }
+        box.addView(tvResult)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = matchWrap()
+        }
+        val btnKgToL = Button(this).apply {
+            text = "kg → liter"
+            isAllCaps = false
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val kg = etKg.text.toString().replace(",", ".").toDoubleOrNull() ?: 0.0
+                val liter = kg * 1.4
+                val lRounded = (liter * 100.0).roundToLong() / 100.0
+                etLiter.setText(String.format(Locale.US, "%.2f", lRounded).trimEnd('0').trimEnd('.'))
+                tvResult.text = "${Formatters.kg(kg)} = ${fmtLiter(liter)}"
+            }
+        }
+        val btnLToKg = Button(this).apply {
+            text = "liter → kg"
+            isAllCaps = false
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+            setOnClickListener {
+                val liter = etLiter.text.toString().replace(",", ".").toDoubleOrNull() ?: 0.0
+                val kg = liter / 1.4
+                val kRounded = (kg * 100.0).roundToLong() / 100.0
+                etKg.setText(String.format(Locale.US, "%.2f", kRounded).trimEnd('0').trimEnd('.'))
+                tvResult.text = "${fmtLiter(liter)} = ${Formatters.kg(kg)}"
+            }
+        }
+        btnRow.addView(btnKgToL)
+        btnRow.addView(btnLToKg)
+        box.addView(btnRow)
+        return box
     }
 
     private fun showAddFamilyDialog(list: MutableList<FamilyMember>) {
@@ -370,7 +515,7 @@ class MainActivity : AppCompatActivity() {
         }
         val etName = EditText(this).apply { hint = "Nama (mis: Anak 1)" }
         val etFidyah = numberEdit("0").apply { hint = "Hari fidyah (0 jika tidak ada)" }
-        val cbRice = CheckBox(this).apply { text = "Bayar Zakat Fitrah pakai beras (2,5 kg)" }
+        val cbRice = CheckBox(this).apply { text = "Bayar Zakat Fitrah pakai beras (2,5 kg / 3,5 liter)" }
         layout.addView(etName)
         layout.addView(etFidyah)
         layout.addView(cbRice)
@@ -777,6 +922,11 @@ class MainActivity : AppCompatActivity() {
                 "Niat Zakat Maal & Penghasilan",
                 "نَوَيْتُ أَنْ أُخْرِجَ زَكَاةَ مَالِي فَرْضًا لِلَّهِ تَعَالَى\n\nNawaitu an ukhrija zakaata maalii fardhan lillaahi ta'aalaa.",
                 "Artinya: Aku niat mengeluarkan zakat hartaku, fardhu karena Allah Ta'ala."
+            ),
+            Triple(
+                "Doa Ijab Qabul Zakat Fitrah",
+                "Ucapan Penyerahan (Muzakki):\n“Saya niat menyerahkan zakat fitrah saya (dan keluarga saya) yang wajib karena Allah Ta'ala.”\n\nDoa Menerima Zakat (Amil / Penerima):\nآجَرَكَ اللَّهُ فِيمَا أَعْطَيْتَ، وَبَارَكَ فِيمَا أَبْقَيْتَ، وَجَعَلَهُ لَكَ طَهُورًا\n\nAajarakallaahu fiimaa a'thaita, wa baaraka fiimaa abqaita, wa ja'alahu laka thahuuran.",
+                "Artinya: Semoga Allah memberi pahala atas apa yang engkau berikan, memberkahi harta yang engkau sisakan, dan menjadikannya penyuci bagimu."
             ),
             Triple(
                 "Ketentuan Singkat Fidyah",
