@@ -16,6 +16,7 @@ class ZakatStore(context: Context) {
             ZakatSettings(
                 fitrahUang = o.optLong("fitrahUang", ZakatDefaults.FITRAH_UANG_2026),
                 berasKgPrice = o.optLong("berasKgPrice", ZakatDefaults.BERAS_KG_PRICE_DEFAULT),
+                berasLiterPrice = o.optLong("berasLiterPrice", ZakatDefaults.BERAS_LITER_PRICE_DEFAULT),
                 fidyahHari = o.optLong("fidyahHari", ZakatDefaults.FIDYAH_HARI_2026),
                 goldPriceGram = o.optLong("goldPriceGram", ZakatDefaults.GOLD_PRICE_FROM_NISAB_2026)
             )
@@ -26,6 +27,7 @@ class ZakatStore(context: Context) {
         val o = JSONObject()
             .put("fitrahUang", s.fitrahUang)
             .put("berasKgPrice", s.berasKgPrice)
+            .put("berasLiterPrice", s.berasLiterPrice)
             .put("fidyahHari", s.fidyahHari)
             .put("goldPriceGram", s.goldPriceGram)
         prefs.edit().putString("settings", o.toString()).apply()
