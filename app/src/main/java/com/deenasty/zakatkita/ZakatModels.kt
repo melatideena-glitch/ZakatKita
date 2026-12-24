@@ -5,10 +5,11 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToLong
 
-// Acuan resmi BAZNAS RI 2026 (dapat diubah manual oleh user di menu Panduan)
+// Acuan resmi BAZNAS RI 2026 (dapat diubah manual oleh user di menu Pengaturan)
 object ZakatDefaults {
     const val FITRAH_UANG_2026 = 50_000L
     const val BERAS_KG_PRICE_DEFAULT = 16_000L
+    const val BERAS_LITER_PRICE_DEFAULT = 11_500L
     const val FIDYAH_HARI_2026 = 65_000L
     const val NISAB_MONTHLY_2026 = 7_640_144L
     const val NISAB_ANNUAL_2026 = 91_681_728L
@@ -18,6 +19,7 @@ object ZakatDefaults {
 data class ZakatSettings(
     val fitrahUang: Long = ZakatDefaults.FITRAH_UANG_2026,
     val berasKgPrice: Long = ZakatDefaults.BERAS_KG_PRICE_DEFAULT,
+    val berasLiterPrice: Long = ZakatDefaults.BERAS_LITER_PRICE_DEFAULT,
     val fidyahHari: Long = ZakatDefaults.FIDYAH_HARI_2026,
     val goldPriceGram: Long = ZakatDefaults.GOLD_PRICE_FROM_NISAB_2026
 )
