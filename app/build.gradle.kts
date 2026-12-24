@@ -13,8 +13,8 @@ android {
         applicationId = "com.deenasty.zakatkita"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         // ID Banner & App Open AdMob produksi ZakatKita (Deenasty Studio)
         resValue("string", "admob_banner_id", "ca-app-pub-1928461386631009/3433804231")
